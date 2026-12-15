@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Bake-Off | Admin</title>
+<style>
+:root{font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#45302b;background:#fff7ef}*{box-sizing:border-box}body{margin:0}main{max-width:760px;margin:auto;padding:28px 18px 70px}.eyebrow{color:#ad5b6a;font-weight:800;letter-spacing:.15em;font-size:12px}h1{font-family:Georgia,serif;font-size:clamp(32px,6vw,52px);margin:8px 0}h2{font-family:Georgia,serif;margin:0 0 15px}.muted{color:#806e66}.card{background:#fff;border:1px solid #edd9cd;border-radius:20px;padding:24px;margin:20px 0;box-shadow:0 7px 25px #8d4b3010}label{display:block;font-weight:700;font-size:14px;margin:15px 0 6px}input{display:block;width:100%;padding:13px;border:1px solid #d7bdb0;border-radius:10px;font:inherit;background:#fff;color:#45302b}input:focus,button:focus-visible{outline:3px solid #e5a2ac;outline-offset:2px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:0 18px}button{border:0;border-radius:12px;padding:13px 18px;font:inherit;font-weight:800;cursor:pointer;background:#a34d64;color:#fff;margin-top:18px}button.secondary{background:#f6e8df;color:#633d39}button.danger{background:#733c42}button:disabled{opacity:.5;cursor:not-allowed}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.status{padding:12px 15px;border-radius:10px;background:#fff0dc;white-space:pre-wrap;overflow-wrap:anywhere}.hidden{display:none}small{color:#806e66}a{color:#9b435d}@media(max-width:520px){.grid{grid-template-columns:1fr}.card{padding:18px}}</style></head>
+<body><main><div class="eyebrow">THE OFFICE BAKING CLUB</div><h1>🧁 Bake-Off Admin</h1><p class="muted">Create competitions and manage voting. Only approved administrators can make changes.</p>
+<section id="loginPanel" class="card"><h2>Admin sign in</h2><form id="loginForm"><label for="email">Email</label><input id="email" type="email" autocomplete="username" required><label for="password">Password</label><input id="password" type="password" autocomplete="current-password" required><button id="loginButton" type="submit">Sign in</button></form></section>
+<div id="adminPanel" class="hidden"><div class="row"><span id="signedInAs" class="muted"></span><button id="logout" class="secondary" type="button">Sign out</button></div>
+<section class="card"><h2>Current competition</h2><div id="current">Loading...</div><button id="refresh" type="button" class="secondary">Refresh</button><button id="close" type="button" class="danger" disabled>Close voting</button></section>
+<section class="card"><h2>Start a new competition</h2><p class="muted">Starting a new competition closes voting on any previous open competition. Existing votes are retained.</p><form id="newForm"><label for="week">Competition name</label><input id="week" maxlength="100" placeholder="BAKE-OFF #03" required><div class="grid"><div><label for="ca">Competitor A</label><input id="ca" maxlength="100" required><label for="da">Dessert A</label><input id="da" maxlength="100" required></div><div><label for="cb">Competitor B</label><input id="cb" maxlength="100" required><label for="db">Dessert B</label><input id="db" maxlength="100" required></div></div><button id="create" type="submit">Save & start competition</button></form></section><section class="card"><h2>Competition history</h2><button id="historyRefresh" class="secondary" type="button">Refresh history</button><div id="history" aria-live="polite"></div></section></div>
+<div id="message" class="status" role="status" aria-live="polite">Sign in to manage competitions.</div><p><small>Admin access is protected by Supabase Authentication and database-side authorization. Do not put secret or service-role keys in this page.</small></p></main>
+<script>
+'use strict';
+const URL_BASE='https://xkrdrtxedmkkrxrdsozo.supabase.co';
+const PUBLIC_KEY='sb_publishable_ViFWCGhtuRjV7z8K8HAo8g_V8YCvXlV';
+const $=id=>document.getElementById(id);
+let accessToken='', currentId=null, votingOpen=false, busy=false;
+function message(text){$('message').textContent=text;}
+function errorText(e){return e instanceof Error?e.message:String(e);}
+async function api(path,body,token=PUBLIC_KEY){
+ const response=await fetch(URL_BASE+path,{method:'POST',headers:{'apikey':PUBLIC_KEY,'Authorization':'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)});
+ const raw=await response.text();let result;
+ try{result=raw?JSON.parse(raw):null;}catch{result=raw;}
+ if(!response.ok)throw new Error(result?.msg||result?.error_description||result?.message||'Request failed ('+response.status+')');
+ return result;
+}
+async function adminCheck(token){return await api('/rest/v1/rpc/is_bakeoff_admin',{},token)===true;}
+async function loadCurrent(){
+ const result=await api('/rest/v1/rpc/get_bakeoff_results',{},accessToken);
+ const item=Array.isArray(result)?result[0]:result;
+ currentId=item?.competition_id??null;votingOpen=item?.voting_open===true;
+ $('current').replaceChildren();
+ const p=document.createElement('p');
+ p.textContent=item?`${item.week_name} | ${item.competitor_a}: ${item.dessert_a} vs ${item.competitor_b}: ${item.dessert_b} | ${votingOpen?'Voting open':'Voting closed'} | ${item.vote_count??0} votes`:'No competition found.';
+ $('current').append(p);$('close').disabled=!votingOpen||busy;
+}
+function setBusy(value){busy=value;$('create').disabled=value;$('close').disabled=value||!votingOpen;$('refresh').disabled=value;}
+async function loadHistory(){
+ const rows=await api('/rest/v1/rpc/get_bakeoff_history',{},accessToken);
+ if(!Array.isArray(rows))throw new Error('Unexpected history response.');
+ const host=$('history');host.replaceChildren();
+ if(!rows.length){host.textContent='No competitions yet.';return;}
+ for(const c of rows){
+  const box=document.createElement('p');
+  const count=Number(c.vote_count)||0;
+  const a=Number(c.a_overall),b=Number(c.b_overall);
+  const winner=!count?'No votes':a===b?'Tie':a>b?c.competitor_a:c.competitor_b;
+  box.textContent=`${c.week_name} | ${c.competitor_a} (${c.dessert_a}) vs ${c.competitor_b} (${c.dessert_b}) | ${count} votes | A: ${count?a.toFixed(2):'--'} | B: ${count?b.toFixed(2):'--'} | Winner: ${winner} | ${c.voting_open?'Open':'Closed'}`;
+  box.style.cssText='border-top:1px solid #edd9cd;padding-top:14px';host.append(box);
+ }
+}
+function signOut(){accessToken='';currentId=null;votingOpen=false;$('password').value='';$('adminPanel').classList.add('hidden');$('loginPanel').classList.remove('hidden');message('Signed out.');}
+$('loginForm').addEventListener('submit',async e=>{
+ e.preventDefault();$('loginButton').disabled=true;message('Signing in...');
+ try{
+  const session=await api('/auth/v1/token?grant_type=password',{email:$('email').value.trim(),password:$('password').value});
+  if(!session?.access_token)throw new Error('No access token received.');
+  if(!await adminCheck(session.access_token))throw new Error('This account is not an approved Bake-Off administrator.');
+  accessToken=session.access_token;$('password').value='';$('signedInAs').textContent='Signed in as '+$('email').value.trim();
+  $('loginPanel').classList.add('hidden');$('adminPanel').classList.remove('hidden');await loadCurrent();try{await loadHistory();message('Admin access confirmed.');}catch(err){message('History unavailable: '+errorText(err));}
+ }catch(err){accessToken='';message('Sign-in failed: '+errorText(err));}
+ finally{$('loginButton').disabled=false;}
+});
+$('logout').addEventListener('click',signOut);
+$('historyRefresh').addEventListener('click',async()=>{try{await loadHistory();message('History updated.');}catch(err){message(errorText(err));}});
+$('refresh').addEventListener('click',async()=>{try{await loadCurrent();message('Competition updated.');}catch(err){message(errorText(err));}});
+$('newForm').addEventListener('submit',async e=>{
+ e.preventDefault();if(busy)return;
+ const fields={p_week_name:$('week').value.trim(),p_competitor_a:$('ca').value.trim(),p_dessert_a:$('da').value.trim(),p_competitor_b:$('cb').value.trim(),p_dessert_b:$('db').value.trim()};
+ if(Object.values(fields).some(v=>!v)){message('Complete every field.');return;}
+ if(!confirm('Start '+fields.p_week_name+'? Any currently open competition will be closed.'))return;
+ setBusy(true);
+ try{const id=await api('/rest/v1/rpc/create_bakeoff_competition',fields,accessToken);await loadCurrent();$('newForm').reset();message('Competition created successfully (ID: '+id+').');}
+ catch(err){message('Could not create competition: '+errorText(err));}finally{setBusy(false);}
+});
+$('close').addEventListener('click',async()=>{
+ if(busy||currentId===null||!votingOpen)return;
+ if(!confirm('Close voting for the current competition?'))return;
+ setBusy(true);
+ try{await api('/rest/v1/rpc/close_bakeoff_voting',{p_competition_id:currentId},accessToken);await loadCurrent();message('Voting closed. All existing votes are retained.');}
+ catch(err){message('Could not close voting: '+errorText(err));}finally{setBusy(false);}
+});
+</script></body></html>
